@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Звонок</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: Arial, sans-serif;
+            background: #0f172a;
+            color: white;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+        .header {
+            background: rgba(30, 41, 59, 0.9);
+            padding: 15px 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .video-container {
+            flex: 1;
+            display: flex;
+            padding: 20px;
+            gap: 20px;
+        }
+        .video-wrapper {
+            flex: 1;
+            border-radius: 15px;
+            overflow: hidden;
+            background: #1e293b;
+            position: relative;
+        }
+        .video-wrapper.local {
+            max-width: 30%;
+            border: 3px solid #3b82f6;
+        }
+        .video-wrapper.remote {
+            border: 3px solid #10b981;
+        }
+        .video-label {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px 15px;
+            border-radius: 20px;
+            font-size: 14px;
+            z-index: 2;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            background: #000;
+        }
+        .controls {
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            background: rgba(30, 41, 59, 0.9);
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .control-btn {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            border: none;
+            background: rgba(255, 255, 255, 0.1);
+            color: white;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            transition: all 0.3s;
+        }
+        .control-btn:hover { background: rgba(255, 255, 255, 0.2); }
+        .control-btn.muted { background: #ef4444; }
+        .end-call { background: #ef4444; }
+        .end-call:hover { background: #dc2626; }
+        .status { margin-left: 10px; color: #94a3b8; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h2>📞 Звонок с <span id="callWith">...</span></h2>
+            <div class="status" id="statusText">Подключение...</div>
+        </div>
+        <div id="callTimer">00:00</div>
+    </div>
+    
+    <div class="video-container">
+        <div class="video-wrapper local">
+            <div class="video-label">Вы</div>
+            <video id="localVideo" autoplay muted playsinline></video>
+        </div>
+        
+        <div class="video-wrapper remote">
+            <div class="video-label" id="remoteLabel">Собеседник</div>
+            <video id="remoteVideo" autoplay playsinline></video>
+        </div>
+    </div>
+    
+    <div class="controls">
+        <button class="control-btn" id="toggleVideo" onclick="toggleVideo()" title="Видео">📹</button>
+        <button class="control-btn" id="toggleAudio" onclick="toggleAudio()" title="Микрофон">🎤</button>
+        <button class="control-btn end-call" onclick="endCall()" title="Завершить">📞</button>
+    </div>
+
+    <script>
+        let localStream;
+        let socket;
+        
+        // Проверяем данные звонка
+        const storedCallData = localStorage.getItem('callData');
+        if (!storedCallData) {
+            window.location.href = 'dashboard.html';
+        }
+        
+        const callData = JSON.parse(storedCallData);
+        document.getElementById('callWith').textContent = callData.targetUsername;
+        document.getElementById('remoteLabel').textContent = callData.targetUsername;
+        
+        // Инициализация
+        async function init() {
+            try {
+                // Подключаемся к WebSocket
+                socket = io();
+                
+                // Получаем медиапоток
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: true,
+                    audio: true
+                });
+                
+                const localVideo = document.getElementById('localVideo');
+                localVideo.srcObject = localStream;
+                
+                document.getElementById('statusText').textContent = 'Готов к звонку';
+                
+                if (callData.isInitiator) {
+                    startCallTimer();
+                }
+                
+            } catch (error) {
+                console.error('Ошибка:', error);
+                document.getElementById('statusText').textContent = 'Ошибка: ' + error.message;
+            }
+        }
+        
+        function toggleVideo() {
+            if (localStream) {
+                const videoTrack = localStream.getVideoTracks()[0];
+                if (videoTrack) {
+                    videoTrack.enabled = !videoTrack.enabled;
+                    const btn = document.getElementById('toggleVideo');
+                    btn.classList.toggle('muted', !videoTrack.enabled);
+                }
+            }
+        }
+        
+        function toggleAudio() {
+            if (localStream) {
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    audioTrack.enabled = !audioTrack.enabled;
+                    const btn = document.getElementById('toggleAudio');
+                    btn.classList.toggle('muted', !audioTrack.enabled);
+                }
+            }
+        }
+        
+        function endCall() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+            }
+            if (socket) socket.disconnect();
+            window.location.href = 'dashboard.html';
+        }
+        
+        function startCallTimer() {
+            let seconds = 0;
+            setInterval(() => {
+                seconds++;
+                const minutes = Math.floor(seconds / 60).toString().padStart(2, '0');
+                const secs = (seconds % 60).toString().padStart(2, '0');
+                document.getElementById('callTimer').textContent = `${minutes}:${secs}`;
+            }, 1000);
+        }
+        
+        window.addEventListener('load', init);
+        window.addEventListener('beforeunload', endCall);
+    </script>
+</body>
+</html>

@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Панель управления</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: Arial, sans-serif; 
+            background: linear-gradient(135deg, #1a2980, #26d0ce);
+            min-height: 100vh;
+            color: white;
+            padding: 20px;
+        }
+        .container { max-width: 1200px; margin: 0 auto; }
+        header {
+            background: rgba(255, 255, 255, 0.1);
+            padding: 20px;
+            border-radius: 15px;
+            margin-bottom: 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            backdrop-filter: blur(10px);
+        }
+        .user-info {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        .avatar {
+            width: 50px;
+            height: 50px;
+            background: linear-gradient(135deg, #00b09b, #96c93d);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 20px;
+        }
+        .logout-btn {
+            background: #ff6b6b;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        .users-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+            gap: 20px;
+        }
+        .user-card {
+            background: rgba(255, 255, 255, 0.1);
+            padding: 25px;
+            border-radius: 15px;
+            text-align: center;
+            backdrop-filter: blur(10px);
+            border: 2px solid transparent;
+            transition: transform 0.3s;
+        }
+        .user-card:hover { transform: translateY(-5px); }
+        .user-card.online { border-color: #4cd964; }
+        .user-card.offline { opacity: 0.7; }
+        .user-avatar {
+            width: 70px;
+            height: 70px;
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            border-radius: 50%;
+            margin: 0 auto 15px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 28px;
+            font-weight: bold;
+        }
+        .user-name { font-size: 20px; margin-bottom: 10px; }
+        .user-status { margin-bottom: 15px; font-size: 14px; opacity: 0.8; }
+        .call-btn {
+            width: 100%;
+            padding: 12px;
+            background: linear-gradient(135deg, #00b09b, #96c93d);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: transform 0.3s;
+        }
+        .call-btn:hover:not(:disabled) { transform: translateY(-2px); }
+        .call-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            background: #666;
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 5px;
+        }
+        .online-dot { background: #4cd964; box-shadow: 0 0 10px #4cd964; }
+        .offline-dot { background: #ff6b6b; }
+        .empty-state {
+            text-align: center;
+            padding: 50px;
+            grid-column: 1 / -1;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 15px;
+            backdrop-filter: blur(10px);
+        }
+        .notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: rgba(255, 255, 255, 0.15);
+            padding: 15px 25px;
+            border-radius: 10px;
+            border-left: 4px solid #4cd964;
+            display: none;
+            backdrop-filter: blur(10px);
+            max-width: 300px;
+        }
+        .notification.error { border-left-color: #ff6b6b; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div>
+                <h1>📞 Видео-Звонок</h1>
+                <p>Стабильные звонки 1 на 1</p>
+            </div>
+            <div class="user-info">
+                <div class="avatar" id="userAvatar">U</div>
+                <div>
+                    <div><strong id="userName"></strong></div>
+                    <div><span class="status-dot online-dot" id="userStatusDot"></span> <span id="userStatusText">Онлайн</span></div>
+                </div>
+                <button class="logout-btn" onclick="logout()">Выйти</button>
+            </div>
+        </header>
+        
+        <main>
+            <h2 style="margin-bottom: 20px; padding-left: 10px;">👥 Доступные пользователи</h2>
+            <div class="users-list" id="usersContainer">
+                <div class="empty-state" id="emptyState">
+                    <h3>⏳ Загрузка пользователей...</h3>
+                    <p>Откройте сайт в другом браузере и зарегистрируйтесь как второй пользователь</p>
+                </div>
+            </div>
+        </main>
+        
+        <div class="notification" id="notification">
+            <strong id="notificationTitle"></strong>
+            <div id="notificationMessage"></div>
+        </div>
+    </div>
+
+    <script>
+        const API_URL = '/api';
+        let socket;
+        let currentUser;
+        
+        // Проверка авторизации
+        const token = localStorage.getItem('token');
+        const storedUser = localStorage.getItem('user');
+        
+        if (!token || !storedUser) {
+            window.location.href = '/';
+        }
+        
+        try {
+            currentUser = JSON.parse(storedUser);
+        } catch (e) {
+            localStorage.clear();
+            window.location.href = '/';
+        }
+        
+        // Инициализация
+        document.addEventListener('DOMContentLoaded', () => {
+            if (!currentUser) {
+                window.location.href = '/';
+                return;
+            }
+            
+            document.getElementById('userName').textContent = currentUser.username;
+            document.getElementById('userAvatar').textContent = currentUser.username.charAt(0).toUpperCase();
+            
+            connectWebSocket();
+            loadUsers();
+        });
+        
+        function connectWebSocket() {
+            try {
+                socket = io();
+                
+                socket.on('connect', () => {
+                    console.log('✅ WebSocket подключен');
+                    updateUserStatus('online', 'Онлайн');
+                    socket.emit('authenticate', token);
+                });
+                
+                socket.on('online-users', (users) => {
+                    console.log('Получены онлайн пользователи:', users);
+                    updateUsersList(users);
+                });
+                
+                socket.on('user-status-changed', (data) => {
+                    console.log(`Статус изменился: ${data.username} - ${data.online ? 'онлайн' : 'офлайн'}`);
+                    showNotification(`${data.username} ${data.online ? 'в сети' : 'не в сети'}`);
+                    loadUsers();
+                });
+                
+                socket.on('incoming-call', (data) => {
+                    if (confirm(`${data.fromUsername} звонит вам. Принять звонок?`)) {
+                        localStorage.setItem('callData', JSON.stringify({
+                            targetUserId: data.from,
+                            targetUsername: data.fromUsername,
+                            isInitiator: false,
+                            offer: data.offer
+                        }));
+                        window.location.href = 'call.html';
+                    } else {
+                        socket.emit('reject-call', { to: data.from });
+                    }
+                });
+                
+                socket.on('disconnect', () => {
+                    console.log('❌ WebSocket отключен');
+                    updateUserStatus('offline', 'Соединение потеряно');
+                });
+                
+            } catch (error) {
+                console.error('Ошибка WebSocket:', error);
+            }
+        }
+        
+        function updateUserStatus(status, text) {
+            const dot = document.getElementById('userStatusDot');
+            const statusText = document.getElementById('userStatusText');
+            dot.className = 'status-dot ' + (status === 'online' ? 'online-dot' : 'offline-dot');
+            statusText.textContent = text;
+        }
+        
+        async function loadUsers() {
+            try {
+                const response = await fetch(`${API_URL}/users`, {
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+                
+                if (response.ok) {
+                    const users = await response.json();
+                    displayUsers(users);
+                } else if (response.status === 401) {
+                    localStorage.clear();
+                    window.location.href = '/';
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки пользователей:', error);
+            }
+        }
+        
+        function displayUsers(users) {
+            const container = document.getElementById('usersContainer');
+            const emptyState = document.getElementById('emptyState');
+            
+            const filteredUsers = users.filter(u => u.id !== currentUser.id);
+            
+            if (filteredUsers.length === 0) {
+                emptyState.innerHTML = `
+                    <h3>😔 Нет других пользователей</h3>
+                    <p>Создайте еще один аккаунт для тестирования звонков</p>
+                    <p style="margin-top: 10px; font-size: 14px; opacity: 0.8;">
+                        Откройте сайт в другом браузере и зарегистрируйтесь как второй пользователь
+                    </p>
+                `;
+                emptyState.style.display = 'block';
+                return;
+            }
+            
+            emptyState.style.display = 'none';
+            container.innerHTML = '';
+            
+            filteredUsers.forEach(user => {
+                const isOnline = user.online === true;
+                const userCard = document.createElement('div');
+                userCard.className = `user-card ${isOnline ? 'online' : 'offline'}`;
+                userCard.innerHTML = `
+                    <div class="user-avatar">${user.username.charAt(0).toUpperCase()}</div>
+                    <div class="user-name">${user.username}</div>
+                    <div class="user-status">
+                        <span class="status-dot ${isOnline ? 'online-dot' : 'offline-dot'}"></span>
+                        ${isOnline ? 'В сети' : 'Не в сети'}
+                    </div>
+                    <button class="call-btn" onclick="startCall(${user.id}, '${user.username}')" 
+                            ${!isOnline ? 'disabled' : ''}>
+                        📞 ${isOnline ? 'Позвонить' : 'Недоступен'}
+                    </button>
+                `;
+                container.appendChild(userCard);
+            });
+        }
+        
+        function startCall(targetUserId, targetUsername) {
+            if (!socket || !socket.connected) {
+                showNotification('Нет соединения с сервером', 'error');
+                return;
+            }
+            
+            localStorage.setItem('callData', JSON.stringify({
+                targetUserId,
+                targetUsername,
+                isInitiator: true
+            }));
+            
+            window.location.href = 'call.html';
+        }
+        
+        function showNotification(message, type = 'info') {
+            const notification = document.getElementById('notification');
+            const title = document.getElementById('notificationTitle');
+            const msg = document.getElementById('notificationMessage');
+            
+            notification.className = `notification ${type}`;
+            title.textContent = type === 'error' ? 'Ошибка' : 'Уведомление';
+            msg.textContent = message;
+            notification.style.display = 'block';
+            
+            setTimeout(() => {
+                notification.style.display = 'none';
+            }, 3000);
+        }
+        
+        function logout() {
+            if (socket) socket.disconnect();
+            localStorage.clear();
+            window.location.href = '/';
+        }
+    </script>
+</body>
+</html>
